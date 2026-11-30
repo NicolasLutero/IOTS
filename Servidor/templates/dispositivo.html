@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#123b36">
+  <title>Simulador ESP8266 | Monitoramento</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #172b27;
+      background: #f1f5f2;
+      font-synthesis: none;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    header { padding: 1.4rem 1rem; color: #fff; background: #123b36; }
+    header > div, main { width: min(100% - 2rem, 720px); margin: 0 auto; }
+    h1 { margin: 0; font-size: 1.35rem; }
+    header p { margin: .35rem 0 0; color: #d3e6dc; font-size: .92rem; }
+    main { padding: 1rem 0 3rem; }
+    section {
+      margin: 0 0 1rem;
+      padding: 1rem;
+      border: 1px solid #dce5df;
+      border-radius: 14px;
+      background: #fff;
+      box-shadow: 0 2px 8px #18352b0b;
+    }
+    h2 { margin: 0 0 .85rem; font-size: 1.05rem; }
+    .hint { margin: -.45rem 0 .9rem; color: #53665e; font-size: .88rem; line-height: 1.45; }
+    label { display: block; margin-bottom: .65rem; font-size: .88rem; font-weight: 650; }
+    input {
+      display: block;
+      width: 100%;
+      min-height: 44px;
+      margin-top: .3rem;
+      padding: .6rem .7rem;
+      border: 1px solid #bdcbc2;
+      border-radius: 8px;
+      background: #fff;
+      color: inherit;
+      font: inherit;
+    }
+    input:focus { outline: 3px solid #87c6a755; border-color: #278150; }
+    button {
+      min-height: 44px;
+      padding: .65rem .95rem;
+      border: 0;
+      border-radius: 8px;
+      background: #176844;
+      color: #fff;
+      font: inherit;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button:disabled { opacity: .6; cursor: wait; }
+    .status { min-height: 1.5rem; margin: .8rem 0 0; font-size: .9rem; }
+    .status.error { color: #a12619; }
+    .status.success { color: #176844; }
+    .badge { display: inline-block; margin-bottom: .6rem; padding: .2rem .55rem; border-radius: 99px; background: #e7f1ea; color: #194d36; font-size: .82rem; }
+    .sensor {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      align-items: end;
+      gap: .7rem;
+      margin: .7rem 0;
+      padding: .7rem;
+      border: 1px solid #e2e9e4;
+      border-radius: 10px;
+    }
+    .sensor p { margin: 0 0 .65rem; overflow-wrap: anywhere; }
+    .sensor small { display: block; color: #53665e; }
+    .empty { color: #53665e; font-size: .92rem; }
+    [hidden] { display: none !important; }
+    @media (max-width: 520px) {
+      .sensor { grid-template-columns: 1fr; gap: 0; }
+      section { padding: .9rem; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Simulador de dispositivo ESP8266</h1>
+      <p>Identifique o dispositivo e informe os valores dos sensores configurados no servidor.</p>
+    </div>
+  </header>
+  <main>
+    <section aria-labelledby="identificacao-titulo">
+      <h2 id="identificacao-titulo">Identificação do dispositivo</h2>
+      <p class="hint">Informe o IP que este dispositivo simulado usará para se identificar na rede.</p>
+      <form id="identificacao-form">
+        <label>IP do dispositivo
+          <input id="ip" name="ip" required maxlength="64" placeholder="192.168.1.20">
+        </label>
+        <button type="submit">Identificar dispositivo</button>
+      </form>
+      <p id="status" class="status" role="status" aria-live="polite"></p>
+    </section>
+
+    <section id="leituras-secao" hidden aria-labelledby="leituras-titulo">
+      <span id="dispositivo-badge" class="badge"></span>
+      <h2 id="leituras-titulo">Valores dos sensores</h2>
+      <p id="orientacao" class="hint"></p>
+      <div id="sensores"></div>
+      <p id="sem-sensores" class="empty" hidden>
+        O servidor ainda não configurou sensores para este dispositivo. A página
+        verificará novamente e começará os envios quando houver configuração.
+      </p>
+    </section>
+  </main>
+  <script>
+    const formIdentificacao = document.getElementById("identificacao-form");
+    const statusEl = document.getElementById("status");
+    const sensoresEl = document.getElementById("sensores");
+    const valoresEl = document.getElementById("leituras-secao");
+    let dispositivoId = null;
+    let proximoEnvio = null;
+    let enviando = false;
+    let chaveConfiguracaoSensores = null;
+    const valoresPorSlot = new Map();
+
+    function mostrarStatus(mensagem, erro = false) {
+      statusEl.textContent = mensagem;
+      statusEl.className = `status ${erro ? "error" : "success"}`;
+    }
+
+    async function requisicao(url, opcoes = {}) {
+      const resposta = await fetch(url, {
+        ...opcoes,
+        cache: "no-store",
+        headers: { "Content-Type": "application/json", ...(opcoes.headers || {}) }
+      });
+      const corpo = await resposta.json();
+      if (!resposta.ok) throw new Error(corpo.erro || "Falha na comunicação com o servidor.");
+      return corpo;
+    }
+
+    function sensoresConfigurados(configuracao) {
+      return Object.entries(configuracao.slots || {}).map(([slot, sensorConfig]) => ({
+        slot,
+        sensor: typeof sensorConfig === "string" ? sensorConfig : sensorConfig.sensor
+      }));
+    }
+
+    function atualizarFormulario(configuracao) {
+      const sensores = sensoresConfigurados(configuracao);
+      const slotsAtuais = new Set(sensores.map(sensor => sensor.slot));
+      for (const slot of valoresPorSlot.keys()) {
+        if (!slotsAtuais.has(slot)) valoresPorSlot.delete(slot);
+      }
+
+      const novaChave = JSON.stringify(sensores);
+      if (novaChave !== chaveConfiguracaoSensores) {
+        sensoresEl.replaceChildren();
+        for (const sensor of sensores) {
+          const linha = document.createElement("div");
+          linha.className = "sensor";
+          const descricao = document.createElement("p");
+          descricao.textContent = sensor.sensor;
+          const porta = document.createElement("small");
+          porta.textContent = `Porta: ${sensor.slot}`;
+          descricao.appendChild(porta);
+
+          const label = document.createElement("label");
+          label.textContent = "Valor a enviar";
+          const input = document.createElement("input");
+          input.type = "number";
+          input.step = "any";
+          input.inputMode = "decimal";
+          input.required = true;
+          input.value = valoresPorSlot.get(sensor.slot) ?? "";
+          input.addEventListener("input", () => {
+            valoresPorSlot.set(sensor.slot, input.value);
+          });
+          label.appendChild(input);
+          linha.append(descricao, label);
+          sensoresEl.appendChild(linha);
+        }
+        chaveConfiguracaoSensores = novaChave;
+      }
+
+      const semSensores = sensores.length === 0;
+      document.getElementById("sem-sensores").hidden = !semSensores;
+      document.getElementById("orientacao").textContent = semSensores
+        ? ""
+        : `A configuração atual pede o envio a cada ${configuracao.intervalo_transmissao_ms} ms. Os valores permanecem guardados nesta página; edite-os quando quiser atualizá-los.`;
+      return sensores;
+    }
+
+    async function cicloDeTransmissao() {
+      if (dispositivoId === null || enviando) return;
+      enviando = true;
+      let proximoIntervalo = 1000;
+      try {
+        const configuracao = await requisicao(
+          `/api/esp/${dispositivoId}/configuracoes`
+        );
+        const intervalo = Number(configuracao.intervalo_transmissao_ms);
+        if (Number.isInteger(intervalo) && intervalo > 0) proximoIntervalo = intervalo;
+        const sensores = atualizarFormulario(configuracao);
+
+        if (sensores.length === 0) {
+          mostrarStatus("Aguardando o servidor configurar os sensores.");
+        } else {
+          const dados = {};
+          const faltando = [];
+          for (const sensor of sensores) {
+            const valor = valoresPorSlot.get(sensor.slot);
+            if (valor === undefined || valor.trim() === "" || !Number.isFinite(Number(valor))) {
+              faltando.push(sensor.sensor);
+            } else {
+              dados[sensor.slot] = Number(valor);
+            }
+          }
+
+          if (faltando.length > 0) {
+            mostrarStatus(`Preencha os valores de: ${faltando.join(", ")}.`);
+          } else {
+            const resultado = await requisicao(
+              `/api/esp/${dispositivoId}/transmissao`,
+              { method: "POST", body: JSON.stringify({ dados }) }
+            );
+            mostrarStatus(
+              `${resultado.quantidade} leitura(s) enviada(s). Os valores serão repetidos até você editá-los.`
+            );
+          }
+        }
+      } catch (erro) {
+        mostrarStatus(erro.message, true);
+      } finally {
+        enviando = false;
+        if (dispositivoId !== null) {
+          proximoEnvio = window.setTimeout(
+            cicloDeTransmissao,
+            Math.max(proximoIntervalo, 100)
+          );
+        }
+      }
+    }
+
+    formIdentificacao.addEventListener("submit", async evento => {
+      evento.preventDefault();
+      const botao = formIdentificacao.querySelector("button");
+      botao.disabled = true;
+      try {
+        const dispositivo = await requisicao("/api/esp/identificar", {
+          method: "POST",
+          body: JSON.stringify({ ip: document.getElementById("ip").value.trim() })
+        });
+        dispositivoId = dispositivo.id;
+        valoresPorSlot.clear();
+        chaveConfiguracaoSensores = null;
+        if (proximoEnvio !== null) window.clearTimeout(proximoEnvio);
+        document.getElementById("dispositivo-badge").textContent =
+          `Dispositivo #${dispositivo.id} • ${dispositivo.ip}`;
+        valoresEl.hidden = false;
+        formIdentificacao.querySelectorAll("input").forEach(input => input.disabled = true);
+        mostrarStatus("Dispositivo identificado. Lendo a configuração do servidor.");
+        cicloDeTransmissao();
+      } catch (erro) {
+        mostrarStatus(erro.message, true);
+      } finally {
+        botao.disabled = dispositivoId !== null;
+      }
+    });
+  </script>
+</body>
+</html>
