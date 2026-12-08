@@ -140,6 +140,47 @@ class TestFluxosServidor(unittest.TestCase):
         self.assertEqual(int(dados_pandas.iloc[0]["dispositivo_id"]), esp_id)
         self.assertEqual(dados_pandas.iloc[0]["coordenadas"], '{"x": 12.5, "y": 8}')
 
+    def test_rota_de_erro_do_esp_registra_mensagem_no_terminal(self):
+        with self.assertLogs(self.app.logger, level="ERROR") as registros:
+            resposta = self.client.post(
+                "/api/esp/erro",
+                json={
+                    "ip": "192.168.1.20",
+                    "mensagem": "Falha na leitura do DHT11",
+                },
+            )
+
+        self.assertEqual(resposta.status_code, 200)
+        self.assertIn("Erro registrado", resposta.get_json()["mensagem"])
+        self.assertIn("id=nao identificado", registros.output[0])
+        self.assertIn("192.168.1.20", registros.output[0])
+        self.assertIn("Falha na leitura do DHT11", registros.output[0])
+
+    def test_rota_de_erro_valida_a_mensagem(self):
+        resposta = self.client.post(
+            "/api/esp/erro",
+            json={"ip": "192.168.1.20", "mensagem": "x" * 501},
+        )
+
+        self.assertEqual(resposta.status_code, 400)
+        self.assertIn("erro", resposta.get_json())
+
+    def test_marcador_91_pode_ser_armazenado_como_leitura(self):
+        esp_id = self.cadastrar()
+        self.configurar(esp_id, slots={"A0": "Umidade"})
+
+        resposta = self.client.post(
+            f"/api/esp/{esp_id}/transmissao",
+            json={"A0": 91},
+        )
+
+        self.assertEqual(resposta.status_code, 200)
+        registro = self.client.get(
+            f"/api/dados?dispositivo_id={esp_id}"
+        ).get_json()["dados"][0]
+        self.assertEqual(registro["slot"], "A0")
+        self.assertEqual(registro["valor"], 91)
+
     def test_dados_persistem_entre_instancias_e_podem_ser_filtrados(self):
         esp_id = self.cadastrar()
         self.configurar(

@@ -64,6 +64,9 @@ em `Servidor/rotas/web.py`.
   `{"A0":23.7}` ou `{"timestamp":"2026-11-13T04:20:00Z","dados":{"A0":23.7}}`.
   Cada slot precisa estar configurado; todas as leituras são validadas antes
   do armazenamento.
+- `POST /api/esp/erro` — registra no terminal uma mensagem de erro do ESP.
+  Corpo: `{"ip":"192.168.1.20","id":1,"mensagem":"Falha no DHT11"}`; o campo
+  `id` é opcional para erros ocorridos antes da identificação.
 - `GET /api/dados` — lista as leituras persistidas; aceita filtros `sensor` e
   `dispositivo_id`.
 

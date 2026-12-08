@@ -32,6 +32,48 @@ def esp_transmissao(esp_id):
     return jsonify(resultado)
 
 
+@api_bp.route("/esp/erro", methods=["POST"])
+def esp_erro():
+    dados = request.get_json()
+    if not isinstance(dados, dict):
+        raise ErroRequisicao("O corpo da requisição deve ser um objeto JSON.")
+    if set(dados) - {"id", "ip", "mensagem"}:
+        raise ErroRequisicao("A rota aceita apenas 'id', 'ip' e 'mensagem'.")
+
+    ip = dados.get("ip")
+    if not isinstance(ip, str) or not ip.strip():
+        raise ErroRequisicao("O campo 'ip' é obrigatório e deve ser texto.")
+
+    esp_id = dados.get("id")
+    if esp_id is not None and (
+        isinstance(esp_id, bool) or not isinstance(esp_id, int) or esp_id <= 0
+    ):
+        raise ErroRequisicao("O campo 'id' deve ser um inteiro positivo.")
+
+    mensagem = dados.get("mensagem")
+    if not isinstance(mensagem, str) or not mensagem.strip():
+        raise ErroRequisicao("O campo 'mensagem' é obrigatório e deve ser texto.")
+    if len(mensagem) > 500:
+        raise ErroRequisicao("O campo 'mensagem' deve ter no máximo 500 caracteres.")
+
+    mensagem = "".join(
+        " " if caractere.isspace() else caractere
+        for caractere in mensagem
+        if caractere.isprintable() or caractere.isspace()
+    )
+    mensagem = " ".join(mensagem.split())
+    if not mensagem:
+        raise ErroRequisicao("A mensagem deve conter caracteres imprimíveis.")
+
+    current_app.logger.error(
+        "Erro reportado pelo ESP8266 (id=%s, ip=%s): %s",
+        esp_id if esp_id is not None else "nao identificado",
+        ip.strip(),
+        mensagem,
+    )
+    return jsonify({"mensagem": "Erro registrado."})
+
+
 @api_bp.route("/esp/<int:esp_id>/disponibilidade", methods=["POST"])
 def esp_disponibilidade(esp_id):
     return jsonify(_gerenciador().registrar_disponibilidade(esp_id))
